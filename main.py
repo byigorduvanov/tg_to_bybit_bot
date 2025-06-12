@@ -4,6 +4,9 @@ from telethon import TelegramClient, events
 from config import API_ID, API_HASH, TELEGRAM_CHANNEL
 from signal_parser import parse_signal, parse_tp_sl_message
 from bybit_trader import place_order, set_tp_sl_orders
+from tp1_monitor import start_sl_breakeven_monitor
+start_sl_breakeven_monitor()
+
 
 # Налаштування логів
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
