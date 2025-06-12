@@ -1,6 +1,31 @@
-venv/
+# 🧠 Python стандартне
 __pycache__/
+*.py[cod]
+*.pyo
+*.pyd
 *.pyc
-.env
+
+# 🐍 Віртуальне середовище
+venv/
+env/
+
+# 🗃 Логи
 logs/
+*.log
+
+# 📦 pip metadata
+*.egg-info/
+dist/
+build/
+
+# 🛠 IDE специфічне
+.vscode/
+.idea/
+
+# 🔐 Сесії Telethon
 session.session
+session.session-journal
+
+# 🗑 Сміття ОС
+.DS_Store
+Thumbs.db
