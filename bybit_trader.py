@@ -43,6 +43,11 @@ def place_order(data, leverage=10):
     except Exception as e:
         logging.warning(f"⚠️ Не вдалося встановити плече для {symbol}: {e}")
 
+    # 📌 Обчислення базового TP/SL
+    delta = price * 0.015
+    tp = round(price + delta, 6) if side == 'Buy' else round(price - delta, 6)
+    sl = round(price - delta, 6) if side == 'Buy' else round(price + delta, 6)
+
     try:
         response = session.place_order(
             category="linear",
@@ -52,10 +57,17 @@ def place_order(data, leverage=10):
             qty=qty,
             time_in_force="GoodTillCancel",
             reduce_only=False,
-            position_idx=position_idx
+            position_idx=position_idx,
+            takeProfit=tp,
+            stopLoss=sl,
+            tpTriggerBy="LastPrice",
+            slTriggerBy="LastPrice",
+            tpslMode="Full",
+            tpOrderType="Market",
+            slOrderType="Market"
         )
     except Exception as e:
-        raise ValueError(f"❌ Помилка при відкритті позиції: {e}")
+        raise ValueError(f"❌ Помилка при відкритті позиції з базовим TP/SL: {e}")
 
     open_positions[symbol] = {
         'qty': qty,
@@ -63,15 +75,32 @@ def place_order(data, leverage=10):
         'entry_price': price,
         'position_idx': position_idx,
         'step': step,
-        'tp_sl_set': False  # ще не встановлено TP/SL
+        'tp_sl_set': False
     }
 
     return response
 
 
+
+def cancel_existing_tp_sl_orders(symbol):
+    """Скасувати всі TP/SL ордери (reduce_only) перед встановленням нових."""
+    try:
+        orders = session.get_open_orders(category="linear", symbol=symbol)
+        for order in orders.get("result", {}).get("list", []):
+            if order.get("reduceOnly"):
+                session.cancel_order(category="linear", symbol=symbol, orderId=order["orderId"])
+                logging.info(f"🗑 Скасовано базовий ордер {order['orderId']} по {symbol}")
+                time.sleep(0.2)
+    except Exception as e:
+        logging.warning(f"⚠️ Не вдалося скасувати TP/SL перед оновленням для {symbol}: {e}")
+
+
 def set_tp_sl_orders(symbol, sl, tps):
     if symbol not in open_positions:
         raise ValueError(f"🚫 Позиція по {symbol} не знайдена")
+
+    # ❗️Спершу скасувати всі попередні TP/SL
+    cancel_existing_tp_sl_orders(symbol)
 
     pos = open_positions[symbol]
     qty = pos['qty']
@@ -128,3 +157,4 @@ def set_tp_sl_orders(symbol, sl, tps):
         )
     except Exception as e:
         logging.warning(f"⚠️ Не вдалося виставити SL по {symbol}: {e}")
+
