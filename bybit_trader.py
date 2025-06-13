@@ -158,3 +158,39 @@ def set_tp_sl_orders(symbol, sl, tps):
     except Exception as e:
         logging.warning(f"⚠️ Не вдалося виставити SL по {symbol}: {e}")
 
+
+def close_position(symbol):
+    if symbol not in open_positions:
+        logging.warning(f"❌ Позиція по {symbol} не знайдена для закриття")
+        return
+
+    pos = open_positions[symbol]
+    qty = pos['qty']
+    side = pos['side']
+    position_idx = pos['position_idx']
+    close_side = 'Sell' if side == 'Buy' else 'Buy'
+
+    try:
+        logging.info(f"🗑 Скасовуємо всі відкриті ордери по {symbol}")
+        session.cancel_all_orders(category="linear", symbol=symbol)
+        time.sleep(0.3)
+
+        logging.info(f"💥 Закриваємо позицію по {symbol} по маркету")
+        session.place_order(
+            category="linear",
+            symbol=symbol,
+            side=close_side,
+            order_type="Market",
+            qty=qty,
+            reduce_only=True,
+            position_idx=position_idx,
+            time_in_force="IOC"
+        )
+
+        del open_positions[symbol]
+        tp1_order_ids.pop(symbol, None)
+        logging.info(f"✅ Позицію по {symbol} закрито")
+    except Exception as e:
+        logging.error(f"❌ Помилка при закритті позиції по {symbol}: {e}")
+
+
