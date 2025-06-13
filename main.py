@@ -11,44 +11,45 @@ start_sl_breakeven_monitor()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(message)s")
 client = TelegramClient("session", API_ID, API_HASH)
 
-open_signals = {}  # symbol → message_id
+# symbol → {'entry_id': int, 'tp_sl_id': Optional[int]}
+open_signals = {}
 
+# Ключові слова (російською, як ти просив)
 CANCEL_KEYWORDS = ["отбой", "не открываем", "не брать сделку"]
 CLOSE_KEYWORDS = ["закрыл", "вышел", "закрыта", "сделку закрыта"]
+
 
 @client.on(events.NewMessage(chats=TELEGRAM_CHANNEL))
 async def handler(event):
     text = event.raw_text.strip().lower()
     msg_id = event.id
 
-    # 🔁 Якщо це відповідь на попередній сигнал
+    # 🔁 Обробка відповіді
     if event.is_reply:
         reply_msg = await event.get_reply_message()
         if reply_msg:
             original_text = reply_msg.raw_text.strip()
-            signal = parse_signal(original_text)
-            if signal:
-                symbol = signal['symbol']
-                if any(kw in text for kw in CANCEL_KEYWORDS):
-                    logging.info(f"❌ Отримано відбій для {symbol}, закриваємо або не відкриваємо угоду")
-                    try:
-                        close_position(symbol)
-                        if symbol in open_signals:
-                            del open_signals[symbol]
-                    except Exception as e:
-                        logging.error(f"⚠️ Помилка при скасуванні {symbol}: {e}")
-                    return
-                elif any(kw in text for kw in CLOSE_KEYWORDS):
-                    logging.info(f"🔴 Отримано повідомлення про закриття угоди по {symbol}")
-                    try:
-                        close_position(symbol)
-                        if symbol in open_signals:
-                            del open_signals[symbol]
-                    except Exception as e:
-                        logging.error(f"⚠️ Помилка при закритті {symbol}: {e}")
-                    return
 
-    # 📥 Якщо це перший сигнал
+            signal = parse_signal(original_text)
+            tp_sl = parse_tp_sl_message(original_text)
+
+            for symbol, ids in list(open_signals.items()):
+                is_entry_reply = signal and signal['symbol'] == symbol and ids.get('entry_id') == reply_msg.id
+                is_tp_sl_reply = tp_sl and ids.get('tp_sl_id') == reply_msg.id
+
+                if is_entry_reply or is_tp_sl_reply:
+                    if any(kw in text for kw in CANCEL_KEYWORDS):
+                        logging.info(f"❌ Отримано відбій для {symbol} (entry або tp/sl), скасовуємо")
+                        close_position(symbol)
+                        open_signals.pop(symbol, None)
+                        return
+                    elif any(kw in text for kw in CLOSE_KEYWORDS):
+                        logging.info(f"🔴 Отримано закриття угоди по {symbol} (entry або tp/sl)")
+                        close_position(symbol)
+                        open_signals.pop(symbol, None)
+                        return
+
+    # 📥 Якщо це новий сигнал
     signal = parse_signal(text)
     if signal:
         symbol = signal['symbol']
@@ -57,28 +58,30 @@ async def handler(event):
 
         try:
             place_order(signal)
-            open_signals[symbol] = msg_id
+            open_signals[symbol] = {'entry_id': msg_id, 'tp_sl_id': None}
         except Exception as e:
             logging.error(f"❌ Помилка при відкритті позиції: {e}")
         return
 
-    # 🛠 Якщо це детальний TP/SL
+    # 🛠 Якщо це повідомлення з TP/SL
     tp_sl = parse_tp_sl_message(text)
     if tp_sl:
-        for symbol, sig_msg_id in open_signals.items():
-            if msg_id - sig_msg_id <= 10:  # допустимо максимум 10 ID різниці
+        for symbol, ids in open_signals.items():
+            if ids['tp_sl_id'] is None and msg_id - ids['entry_id'] <= 10:
                 logging.info(f"📈 Встановлюємо TP/SL для {symbol}")
                 try:
                     set_tp_sl_orders(symbol, sl=tp_sl['sl'], tps=tp_sl['tp'])
-                    del open_signals[symbol]
+                    open_signals[symbol]['tp_sl_id'] = msg_id
                 except Exception as e:
                     logging.error(f"❌ Не вдалося встановити TP/SL для {symbol}: {e}")
                 break
+
 
 async def main():
     await client.start()
     logging.info("🤖 Бот запущений. Очікую повідомлення...")
     await client.run_until_disconnected()
+
 
 if __name__ == "__main__":
     asyncio.run(main())
