@@ -6,17 +6,14 @@ import time
 
 session = HTTP(api_key=BYBIT_API_KEY, api_secret=BYBIT_API_SECRET)
 
-open_positions = {}  # symbol -> {'qty': ..., 'side': ..., 'entry_price': ..., 'position_idx': ..., 'step': ...}
-
+open_positions = {}  # symbol -> {..., 'tp1_price': ..., 'tp_sl_set': ...}
 
 def round_step(value, step):
     return math.floor(value / step) * step
 
-
 def get_balance():
     wallet = session.get_wallet_balance(accountType="UNIFIED", coin="USDT")
     return float(wallet['result']['list'][0]['coin'][0]['walletBalance'])
-
 
 def place_order(data, leverage=10):
     symbol = data['symbol']
@@ -71,11 +68,12 @@ def place_order(data, leverage=10):
         'side': side,
         'entry_price': price,
         'position_idx': position_idx,
-        'step': step
+        'step': step,
+        'tp_sl_set': False,
+        'tp1_price': None
     }
 
     return response
-
 
 def set_tp_sl_orders(symbol, sl, tps):
     if symbol not in open_positions:
@@ -86,13 +84,14 @@ def set_tp_sl_orders(symbol, sl, tps):
     side = pos['side']
     position_idx = pos['position_idx']
     step = pos['step']
-
-    tp_qty = round_step(qty * 0.25, step)
     close_side = 'Sell' if side == 'Buy' else 'Buy'
+    tp_qty = round_step(qty * 0.25, step)
+
+    open_positions[symbol]['tp_sl_set'] = True
+    open_positions[symbol]['tp1_price'] = tps[0]
 
     logging.info(f"📈 Встановлюємо TP/SL для {symbol}")
 
-    # --- Тейк-профіти (Limit ордери) ---
     for tp in tps[:4]:
         try:
             session.place_order(
@@ -102,7 +101,7 @@ def set_tp_sl_orders(symbol, sl, tps):
                 order_type="Limit",
                 qty=tp_qty,
                 price=tp,
-                time_in_force="GTC",  # FIXED here
+                time_in_force="GTC",
                 reduce_only=True,
                 position_idx=position_idx
             )
@@ -110,9 +109,8 @@ def set_tp_sl_orders(symbol, sl, tps):
         except Exception as e:
             logging.warning(f"⚠️ Не вдалося виставити TP {tp} по {symbol}: {e}")
 
-    # --- Стоп-лосс (Trigger Stop-Market) ---
     try:
-        trigger_dir = 2 if side == 'Buy' else 1  # Buy → trigger if price ↓, Sell → trigger if price ↑
+        trigger_dir = 2 if side == 'Buy' else 1
         session.place_order(
             category="linear",
             symbol=symbol,
@@ -128,4 +126,3 @@ def set_tp_sl_orders(symbol, sl, tps):
         )
     except Exception as e:
         logging.warning(f"⚠️ Не вдалося виставити SL по {symbol}: {e}")
-

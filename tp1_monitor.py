@@ -4,14 +4,16 @@ import logging
 
 from bybit_trader import open_positions, session, round_step
 
-# Кеш для збереження вже виконаних TP1
 executed_tp1 = set()
 
 def monitor_tp_and_move_sl():
     while True:
         for symbol, pos in open_positions.items():
             if symbol in executed_tp1:
-                continue  # Пропускаємо, якщо вже оновлювали SL
+                continue
+
+            if not pos.get('tp_sl_set') or not pos.get('tp1_price'):
+                continue
 
             try:
                 orders = session.get_order_history(
@@ -20,22 +22,27 @@ def monitor_tp_and_move_sl():
                     limit=20
                 )
 
-                for order in orders.get('result', {}).get('list', []):
-                    if order['orderType'] == 'Limit' and order['side'] != pos['side'] and order['qty']:
-                        filled_qty = float(order['cumExecQty'])
-                        tp_target_qty = round_step(pos['qty'] * 0.25, pos['step'])
+                tp1_price = pos['tp1_price']
+                tp_qty = round_step(pos['qty'] * 0.25, pos['step'])
 
-                        if abs(filled_qty - tp_target_qty) < 1e-6:
-                            logging.info(f"✅ TP1 виконано для {symbol}, переносимо SL у BU...")
-                            move_sl_to_breakeven(symbol)
-                            executed_tp1.add(symbol)
-                            break
+                for order in orders.get('result', {}).get('list', []):
+                    if (
+                        order['orderType'] == 'Limit' and
+                        order['side'] != pos['side'] and
+                        order['orderStatus'] == 'Filled' and
+                        order.get('reduceOnly') and
+                        float(order['cumExecQty']) >= tp_qty and
+                        abs(float(order['price']) - tp1_price) < 1e-6
+                    ):
+                        logging.info(f"✅ TP1 виконано для {symbol}, переносимо SL у BU...")
+                        move_sl_to_breakeven(symbol)
+                        executed_tp1.add(symbol)
+                        break
 
             except Exception as e:
                 logging.warning(f"⚠️ Помилка при перевірці TP1 по {symbol}: {e}")
 
         time.sleep(10)
-
 
 def move_sl_to_breakeven(symbol):
     pos = open_positions[symbol]
@@ -44,9 +51,16 @@ def move_sl_to_breakeven(symbol):
     side = pos['side']
     position_idx = pos['position_idx']
     close_side = 'Sell' if side == 'Buy' else 'Buy'
-    trigger_direction = 2 if close_side == "Sell" else 1  # Buy = 1, Sell = 2
+    trigger_direction = 2 if close_side == "Sell" else 1
 
     try:
+        open_orders = session.get_open_orders(category="linear", symbol=symbol)
+        for order in open_orders.get('result', {}).get('list', []):
+            if order.get('orderType') == 'Market' and order.get('reduceOnly') and float(order.get('qty', 0)) == qty:
+                logging.info(f"🗑 Скасовуємо старий SL ордер {order['orderId']} по {symbol}")
+                session.cancel_order(category="linear", symbol=symbol, orderId=order['orderId'])
+                time.sleep(0.2)
+
         session.place_order(
             category="linear",
             symbol=symbol,
@@ -61,11 +75,9 @@ def move_sl_to_breakeven(symbol):
             position_idx=position_idx
         )
         logging.info(f"✅ Стоп-лосс перенесено у BU ({entry_price}) по {symbol}")
+
     except Exception as e:
         logging.warning(f"⚠️ Не вдалося перенести SL у BU по {symbol}: {e}")
-
-
-
 
 def start_sl_breakeven_monitor():
     thread = threading.Thread(target=monitor_tp_and_move_sl, daemon=True)
