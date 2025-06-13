@@ -14,7 +14,7 @@ client = TelegramClient("session", API_ID, API_HASH)
 open_signals = {}  # symbol → message_id
 
 CANCEL_KEYWORDS = ["отбой", "не открываем", "не брать сделку"]
-CLOSE_KEYWORDS = ["закрыл", "вышел", "закрыта", "сделку закрыта", "прикрыл"]
+CLOSE_KEYWORDS = ["закрыл", "вышел", "закрыта", "сделку закрыта"]
 
 @client.on(events.NewMessage(chats=TELEGRAM_CHANNEL))
 async def handler(event):
