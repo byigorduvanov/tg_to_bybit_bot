@@ -1,8 +1,7 @@
 import threading
 import time
 import logging
-
-from bybit_trader import open_positions, session, round_step
+from shared import session, open_positions, round_step, tp1_order_ids
 
 executed_tp1 = set()
 
@@ -11,38 +10,43 @@ def monitor_tp_and_move_sl():
         for symbol, pos in open_positions.items():
             if symbol in executed_tp1:
                 continue
+            if not pos.get('tp_sl_set'):
+                continue
 
-            if not pos.get('tp_sl_set') or not pos.get('tp1_price'):
+            tp1_order_id = tp1_order_ids.get(symbol)
+            if not tp1_order_id:
+                logging.debug(f"⏳ Ордер TP1 для {symbol} ще не збережено")
                 continue
 
             try:
-                orders = session.get_order_history(
+                response = session.get_order_history(
                     category="linear",
                     symbol=symbol,
-                    limit=20
+                    orderId=tp1_order_id
                 )
+                order_list = response.get("result", {}).get("list", [])
+                if not order_list:
+                    logging.warning(f"❓ Не знайдено ордера {tp1_order_id} у історії для {symbol}")
+                    continue
 
-                tp1_price = pos['tp1_price']
+                order = order_list[0]
+                status = order.get("orderStatus")
+                cum_exec_qty = float(order.get("cumExecQty", 0.0))
                 tp_qty = round_step(pos['qty'] * 0.25, pos['step'])
 
-                for order in orders.get('result', {}).get('list', []):
-                    if (
-                        order['orderType'] == 'Limit' and
-                        order['side'] != pos['side'] and
-                        order['orderStatus'] == 'Filled' and
-                        order.get('reduceOnly') and
-                        float(order['cumExecQty']) >= tp_qty and
-                        abs(float(order['price']) - tp1_price) < 1e-6
-                    ):
-                        logging.info(f"✅ TP1 виконано для {symbol}, переносимо SL у BU...")
-                        move_sl_to_breakeven(symbol)
-                        executed_tp1.add(symbol)
-                        break
+                logging.info(f"🔍 Перевірка TP1 по {symbol}: статус={status}, виконано={cum_exec_qty}, ціль={tp_qty}")
+
+                if status == "Filled" and abs(cum_exec_qty - tp_qty) < 1e-6:
+                    logging.info(f"✅ TP1 (orderId={tp1_order_id}) виконано для {symbol}, переносимо SL у BU...")
+                    move_sl_to_breakeven(symbol)
+                    executed_tp1.add(symbol)
+                else:
+                    logging.info(f"⏳ TP1 по {symbol} ще не виконано повністю")
 
             except Exception as e:
-                logging.warning(f"⚠️ Помилка при перевірці TP1 по {symbol}: {e}")
+                logging.warning(f"⚠️ Помилка при перевірці TP1 ордера по {symbol}: {e}")
 
-        time.sleep(10)
+        time.sleep(5)
 
 def move_sl_to_breakeven(symbol):
     pos = open_positions[symbol]
@@ -55,10 +59,14 @@ def move_sl_to_breakeven(symbol):
 
     try:
         open_orders = session.get_open_orders(category="linear", symbol=symbol)
-        for order in open_orders.get('result', {}).get('list', []):
-            if order.get('orderType') == 'Market' and order.get('reduceOnly') and float(order.get('qty', 0)) == qty:
+        for order in open_orders.get("result", {}).get("list", []):
+            if (
+                order.get("orderType") == "Market"
+                and order.get("reduceOnly")
+                and float(order.get("qty", 0)) == qty
+            ):
                 logging.info(f"🗑 Скасовуємо старий SL ордер {order['orderId']} по {symbol}")
-                session.cancel_order(category="linear", symbol=symbol, orderId=order['orderId'])
+                session.cancel_order(category="linear", symbol=symbol, orderId=order["orderId"])
                 time.sleep(0.2)
 
         session.place_order(

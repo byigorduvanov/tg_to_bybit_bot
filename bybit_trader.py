@@ -1,19 +1,13 @@
-from pybit.unified_trading import HTTP
-from config import BYBIT_API_KEY, BYBIT_API_SECRET
+from shared import session, open_positions, round_step, tp1_order_ids
 import math
 import logging
 import time
 
-session = HTTP(api_key=BYBIT_API_KEY, api_secret=BYBIT_API_SECRET)
-
-open_positions = {}  # symbol -> {..., 'tp1_price': ..., 'tp_sl_set': ...}
-
-def round_step(value, step):
-    return math.floor(value / step) * step
 
 def get_balance():
     wallet = session.get_wallet_balance(accountType="UNIFIED", coin="USDT")
     return float(wallet['result']['list'][0]['coin'][0]['walletBalance'])
+
 
 def place_order(data, leverage=10):
     symbol = data['symbol']
@@ -69,11 +63,11 @@ def place_order(data, leverage=10):
         'entry_price': price,
         'position_idx': position_idx,
         'step': step,
-        'tp_sl_set': False,
-        'tp1_price': None
+        'tp_sl_set': False  # ще не встановлено TP/SL
     }
 
     return response
+
 
 def set_tp_sl_orders(symbol, sl, tps):
     if symbol not in open_positions:
@@ -84,17 +78,16 @@ def set_tp_sl_orders(symbol, sl, tps):
     side = pos['side']
     position_idx = pos['position_idx']
     step = pos['step']
-    close_side = 'Sell' if side == 'Buy' else 'Buy'
-    tp_qty = round_step(qty * 0.25, step)
-
     open_positions[symbol]['tp_sl_set'] = True
-    open_positions[symbol]['tp1_price'] = tps[0]
+
+    tp_qty = round_step(qty * 0.25, step)
+    close_side = 'Sell' if side == 'Buy' else 'Buy'
 
     logging.info(f"📈 Встановлюємо TP/SL для {symbol}")
 
-    for tp in tps[:4]:
+    for i, tp in enumerate(tps[:4]):
         try:
-            session.place_order(
+            tp_response = session.place_order(
                 category="linear",
                 symbol=symbol,
                 side=close_side,
@@ -106,6 +99,15 @@ def set_tp_sl_orders(symbol, sl, tps):
                 position_idx=position_idx
             )
             time.sleep(0.2)
+
+            if i == 0:
+                tp1_order_id = tp_response.get("result", {}).get("orderId")
+                if tp1_order_id:
+                    tp1_order_ids[symbol] = tp1_order_id
+                    logging.info(f"🧷 Збережено TP1 orderId для {symbol}: {tp1_order_id}")
+                else:
+                    logging.warning(f"⚠️ Не вдалося отримати orderId для TP1 по {symbol}")
+
         except Exception as e:
             logging.warning(f"⚠️ Не вдалося виставити TP {tp} по {symbol}: {e}")
 
