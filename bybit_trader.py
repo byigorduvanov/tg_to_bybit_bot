@@ -14,15 +14,18 @@ def place_order(data, leverage=10):
     side = 'Buy' if data['side'] == 'LONG' else 'Sell'
     position_idx = 1 if side == 'Buy' else 2
 
+    # Отримуємо поточну ціну
     ticker = session.get_tickers(category="linear", symbol=symbol)
     price = float(ticker['result']['list'][0]['lastPrice'])
 
+    # Дані по лотам
     info = session.get_instruments_info(category="linear", symbol=symbol)
     lot_info = info['result']['list'][0]['lotSizeFilter']
     step = float(lot_info['qtyStep'])
     min_qty = float(lot_info['minOrderQty'])
     min_value = float(lot_info.get('minNotionalValue', 5))
 
+    # Розрахунок кількості контрактів
     balance = get_balance()
     raw_qty = balance / price
     qty = round_step(raw_qty, step)
@@ -32,22 +35,25 @@ def place_order(data, leverage=10):
     if qty < min_qty or qty * price < min_value:
         raise ValueError(f"❌ Qty {qty} * price {price} = {qty * price} < мінімального {min_value} USDT")
 
+    # Встановлюємо плече як рядок, відповідно до документації
     try:
         session.set_leverage(
             category="linear",
             symbol=symbol,
-            buyLeverage=leverage,
-            sellLeverage=leverage,
+            buyLeverage=str(leverage),
+            sellLeverage=str(leverage),
             position_idx=position_idx
         )
+        logging.info(f"⚡️ Плече встановлено: {leverage}× для {symbol}")
     except Exception as e:
         logging.warning(f"⚠️ Не вдалося встановити плече для {symbol}: {e}")
 
-    # 📌 Обчислення базового TP/SL
+    # Обчислення базового TP/SL (+-1.5%)
     delta = price * 0.015
     tp = round(price + delta, 6) if side == 'Buy' else round(price - delta, 6)
     sl = round(price - delta, 6) if side == 'Buy' else round(price + delta, 6)
 
+    # Відкриваємо маркет-позицію з початковим TP/SL
     try:
         response = session.place_order(
             category="linear",
@@ -58,17 +64,19 @@ def place_order(data, leverage=10):
             time_in_force="GoodTillCancel",
             reduce_only=False,
             position_idx=position_idx,
-            takeProfit=tp,
-            stopLoss=sl,
+            takeProfit=str(tp),
+            stopLoss=str(sl),
             tpTriggerBy="LastPrice",
             slTriggerBy="LastPrice",
             tpslMode="Full",
             tpOrderType="Market",
             slOrderType="Market"
         )
+        logging.info(f"✅ Відкрито позицію {side} {symbol}, TP={tp}, SL={sl}")
     except Exception as e:
         raise ValueError(f"❌ Помилка при відкритті позиції з базовим TP/SL: {e}")
 
+    # Зберігаємо позицію для подальшої роботи
     open_positions[symbol] = {
         'qty': qty,
         'side': side,
@@ -79,6 +87,7 @@ def place_order(data, leverage=10):
     }
 
     return response
+
 
 
 
