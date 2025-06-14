@@ -3,7 +3,7 @@ import logging
 from telethon import TelegramClient, events
 from config import API_ID, API_HASH, TELEGRAM_CHANNEL
 from signal_parser import parse_signal, parse_tp_sl_message
-from bybit_trader import place_order, set_tp_sl_orders, close_position
+from bybit_trader import place_order, set_tp_sl_orders, close_position, partial_close_and_move_sl
 from tp1_monitor import start_sl_breakeven_monitor
 
 start_sl_breakeven_monitor()
@@ -14,9 +14,9 @@ client = TelegramClient("session", API_ID, API_HASH)
 # symbol → {'entry_id': int, 'tp_sl_id': Optional[int]}
 open_signals = {}
 
-# Ключові слова (російською, як ти просив)
 CANCEL_KEYWORDS = ["отбой", "не открываем", "не брать сделку"]
 CLOSE_KEYWORDS = ["закрыл", "вышел", "закрыта", "сделку закрыта"]
+PARTIAL_FIX_KEYWORDS = ["фиксируем сейчас 25"]
 
 
 @client.on(events.NewMessage(chats=TELEGRAM_CHANNEL))
@@ -24,7 +24,7 @@ async def handler(event):
     text = event.raw_text.strip().lower()
     msg_id = event.id
 
-    # 🔁 Обробка відповіді
+    # 🔁 Обробка відповіді на попереднє повідомлення
     if event.is_reply:
         reply_msg = await event.get_reply_message()
         if reply_msg:
@@ -48,8 +48,15 @@ async def handler(event):
                         close_position(symbol)
                         open_signals.pop(symbol, None)
                         return
+                    elif any(kw in text for kw in PARTIAL_FIX_KEYWORDS):
+                        logging.info(f"🟡 Отримано фіксацію 25% і перенесення SL у BU по {symbol}")
+                        try:
+                            partial_close_and_move_sl(symbol)
+                        except Exception as e:
+                            logging.warning(f"⚠️ Не вдалося частково закрити та перенести SL по {symbol}: {e}")
+                        return
 
-    # 📥 Якщо це новий сигнал
+    # 📥 Новий сигнал
     signal = parse_signal(text)
     if signal:
         symbol = signal['symbol']
@@ -63,7 +70,7 @@ async def handler(event):
             logging.error(f"❌ Помилка при відкритті позиції: {e}")
         return
 
-    # 🛠 Якщо це повідомлення з TP/SL
+    # 🛠 TP/SL
     tp_sl = parse_tp_sl_message(text)
     if tp_sl:
         for symbol, ids in open_signals.items():
@@ -81,7 +88,6 @@ async def main():
     await client.start()
     logging.info("🤖 Бот запущений. Очікую повідомлення...")
     await client.run_until_disconnected()
-
 
 if __name__ == "__main__":
     asyncio.run(main())

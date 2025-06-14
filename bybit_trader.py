@@ -194,3 +194,76 @@ def close_position(symbol):
         logging.error(f"❌ Помилка при закритті позиції по {symbol}: {e}")
 
 
+def partial_close_and_move_sl(symbol):
+    if symbol not in open_positions:
+        raise ValueError(f"🚫 Позиція по {symbol} не знайдена")
+
+    pos = open_positions[symbol]
+    qty = pos['qty']
+    side = pos['side']
+    entry_price = pos['entry_price']
+    position_idx = pos['position_idx']
+    step = pos['step']
+    close_side = 'Sell' if side == 'Buy' else 'Buy'
+    trigger_direction = 2 if close_side == "Sell" else 1
+
+    partial_qty = round_step(qty * 0.25, step)
+    if partial_qty == 0:
+        raise ValueError(f"❌ Обсяг для часткової фіксації по {symbol} вийшов 0")
+
+    logging.info(f"📉 Фіксуємо 25% ({partial_qty}) позиції по {symbol}")
+    try:
+        session.place_order(
+            category="linear",
+            symbol=symbol,
+            side=close_side,
+            order_type="Market",
+            qty=partial_qty,
+            reduce_only=True,
+            position_idx=position_idx,
+            time_in_force="IOC"
+        )
+        time.sleep(0.2)
+    except Exception as e:
+        raise RuntimeError(f"❌ Не вдалося частково закрити позицію по {symbol}: {e}")
+
+    # ❌ Скасувати TP1, якщо він є
+    tp1_order_id = tp1_order_ids.get(symbol)
+    if tp1_order_id:
+        try:
+            session.cancel_order(category="linear", symbol=symbol, orderId=tp1_order_id)
+            logging.info(f"🗑 TP1 ордер {tp1_order_id} по {symbol} скасовано")
+            tp1_order_ids.pop(symbol, None)
+        except Exception as e:
+            logging.warning(f"⚠️ Не вдалося скасувати TP1 по {symbol}: {e}")
+
+    # ❌ Скасувати старий SL
+    try:
+        open_orders = session.get_open_orders(category="linear", symbol=symbol)
+        for order in open_orders.get("result", {}).get("list", []):
+            if order.get("orderType") == "Market" and order.get("reduceOnly"):
+                logging.info(f"🗑 Скасовуємо SL ордер {order['orderId']} по {symbol}")
+                session.cancel_order(category="linear", symbol=symbol, orderId=order["orderId"])
+                time.sleep(0.2)
+    except Exception as e:
+        logging.warning(f"⚠️ Не вдалося скасувати старий SL по {symbol}: {e}")
+
+    # ✅ Новий SL у BU
+    try:
+        session.place_order(
+            category="linear",
+            symbol=symbol,
+            side=close_side,
+            order_type="Market",
+            qty=qty - partial_qty,
+            triggerPrice=entry_price,
+            triggerDirection=trigger_direction,
+            triggerBy="LastPrice",
+            time_in_force="GTC",
+            reduce_only=True,
+            position_idx=position_idx
+        )
+        logging.info(f"✅ Новий SL у BU по {symbol} на рівні {entry_price}")
+    except Exception as e:
+        raise RuntimeError(f"❌ Не вдалося поставити новий SL по {symbol}: {e}")
+
